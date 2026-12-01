@@ -19,7 +19,7 @@ def audit(tool: str, args: dict):
 
 
 def make_tool_decorator(mcp):
-    """Dekorator `@tool`: daftarkan fungsi sebagai tool MCP, kecuali ada di TERMUX_MCP_DISABLE."""
+    """Dekorator `@tool`: daftarkan fungsi sebagai tool MCP, kecuali ada di COLMUX_DISABLE."""
     def tool(fn):
         if fn.__name__ in config.DISABLED:
             return fn

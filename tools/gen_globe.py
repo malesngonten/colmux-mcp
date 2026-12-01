@@ -4,7 +4,7 @@
 Pakai:
     python tools/gen_globe.py land.geojson            # file lokal
     python tools/gen_globe.py --download              # unduh ne_110m_land.geojson dulu
-Hasil ditulis ke atribut d milik <path id="land-path"> dan <path id="grat-path"> di src/termux_mcp/ui.html.
+Hasil ditulis ke atribut d milik <path id="land-path"> dan <path id="grat-path"> di src/colmux/ui.html.
 Proyeksi ortografis berpusat di (LON0, LAT0); viewBox 360x360, pusat (180,180), jari-jari R.
 """
 import json
@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_land.geojson"
-HTML = Path(__file__).resolve().parent.parent / "src" / "termux_mcp" / "ui.html"
+HTML = Path(__file__).resolve().parent.parent / "src" / "colmux" / "ui.html"
 LON0, LAT0, R, CX, CY = 5.0, 26.0, 125.0, 180.0, 180.0
 TOL = 0.45  # toleransi penyederhanaan (satuan viewBox)
 

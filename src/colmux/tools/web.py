@@ -9,7 +9,7 @@ def register(tool):
         if not url.startswith(("http://", "https://")):
             return "hanya http/https"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (termux-mcp)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (colmux)"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 raw = r.read(2_000_000)
                 ctype = r.headers.get("Content-Type", "")

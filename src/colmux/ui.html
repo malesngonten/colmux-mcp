@@ -74,7 +74,7 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
 .textbtn{display:block;margin:clamp(6px,1.4vh,12px) auto 0;padding:6px 12px;font-size:14px;font-weight:600;color:var(--faint)}
 .textbtn:hover{color:var(--soft)}
 
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .seg button{height:clamp(42px,6vh,52px);border-radius:999px;font-size:16px;font-weight:600;color:var(--soft);transition:background .2s,color .2s}
 .seg button.on{color:#fff;background:var(--grad);box-shadow:0 10px 28px rgba(10,98,255,.35)}
 .seg.locked button:not(.on){opacity:.4;pointer-events:none}
@@ -195,7 +195,7 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
 </svg>
 
 <div class="bg" aria-hidden="true"><i class="a2"></i><i class="a"></i><i class="b2"></i><i class="b"></i></div>
-<div id="expired" hidden>Sesi panel habis atau panel sudah ditutup.<br>Jalankan <b>termux-mcp ui</b> lagi dan buka link barunya.</div>
+<div id="expired" hidden>Sesi panel habis atau panel sudah ditutup.<br>Jalankan <b>colmux start</b> lagi dan buka link barunya.</div>
 
 <div class="app">
   <header class="top">
@@ -219,12 +219,19 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
       <h1>Pilih Jalur</h1>
       <p class="lead opt">Claude menjangkau perangkat lu lewat alamat publik.</p>
       <div class="body">
-        <div class="seg" id="seg"><button data-p="cloudflare">Cloudflare</button><button data-p="ngrok">ngrok</button></div>
+        <div class="seg" id="seg"><button data-p="srvus">srv.us</button><button data-p="ngrok">ngrok</button><button data-p="cloudflare">Cloudflare</button></div>
+
+        <div id="pn-srvus">
+          <p class="note">Tanpa akun, langsung jalan. Alamat tetap selama kunci di perangkat ini tidak dihapus, jadi konektor di Claude cukup diisi sekali.</p>
+          <p class="note" id="sv-state"></p>
+          <div class="grp" id="sv-install" hidden><button class="cta" data-install="ssh">Pasang otomatis</button></div>
+        </div>
 
         <div id="pn-cloudflare">
           <p class="note">Tanpa akun, langsung jalan. Alamat berubah setiap server dinyalakan ulang, jadi konektor di Claude perlu diperbarui.</p>
           <p class="note" id="cf-state"></p>
           <div class="grp" id="cf-install" hidden>
+            <button class="cta" data-install="cloudflare">Pasang otomatis</button>
             <div class="lab"><svg class="lab-ic" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg>Jalankan di terminal</div>
             <div class="inbox"><input class="inp" id="cf-cmd" readonly aria-label="Perintah pasang cloudflared">
               <button class="tail" id="cf-copy" aria-label="Salin perintah"><svg class="ico" viewBox="0 0 24 24"><use href="#i-copy"/></svg></button></div>
@@ -233,7 +240,8 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
 
         <div id="pn-ngrok" hidden>
           <p class="note">Alamat tetap, cukup diisi sekali di Claude. Perlu akun ngrok gratis.</p>
-          <p class="note bad" id="ng-missing" hidden>ngrok belum terpasang. Pasang dulu dari ngrok.com/download.</p>
+          <p class="note bad" id="ng-missing" hidden>ngrok belum terpasang.</p>
+          <div class="grp" id="ng-install" hidden><button class="cta" data-install="ngrok">Pasang otomatis</button></div>
           <div class="grp">
             <label class="lab" for="ng-token"><svg class="lab-ic" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg>AUTH_TOKEN</label>
             <div class="inbox"><svg class="ico lead-ic" viewBox="0 0 24 24"><use href="#i-key"/></svg>
@@ -328,6 +336,7 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
   var S = null, sel = null, tokenCache = null, busy = false, step = 0;
   var T = {phase: 'idle'}, toastTimer = null;
   var ng = {authtoken: '', domain: '', dirty: false};
+  var NAMES = {srvus: 'srv.us', ngrok: 'ngrok', cloudflare: 'Cloudflare'};
 
   function store(key, val){
     try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch (e) {}
@@ -453,6 +462,7 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
 
   function providerReady(p){
     if (!S) return false;
+    if (p === 'srvus') return S.srvus.installed;
     if (p === 'ngrok') return S.ngrok.installed && S.ngrok.authtoken;
     return S.cloudflare.installed;
   }
@@ -499,25 +509,32 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
   function render(){
     if (!S) return;
     if (S.running && S.provider) sel = S.provider;
-    if (!sel) sel = store('provider') || (S.ngrok.installed && S.ngrok.authtoken && S.ngrok.domain ? 'ngrok' : 'cloudflare');
+    if (!sel){ sel = store('provider'); if (!NAMES[sel]) sel = 'srvus'; }
 
     // langkah 2: tunnel
     $('#seg').classList.toggle('locked', S.running);
     $$('#seg button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-p') === sel); });
+    $('#pn-srvus').hidden = sel !== 'srvus';
     $('#pn-cloudflare').hidden = sel !== 'cloudflare';
     $('#pn-ngrok').hidden = sel !== 'ngrok';
     $('#ng-actions').hidden = sel !== 'ngrok';
     var cf = $('#cf-state');
-    cf.textContent = S.cloudflare.installed ? 'cloudflared terpasang.' : 'cloudflared belum terpasang. Jalankan perintah ini di terminal, lalu kembali ke sini:';
+    cf.textContent = S.cloudflare.installed ? 'cloudflared terpasang.' : 'cloudflared belum terpasang. Ketuk Pasang otomatis, atau jalankan perintah ini di terminal:';
     cf.className = 'note ' + (S.cloudflare.installed ? 'ok' : '');
     $('#cf-install').hidden = S.cloudflare.installed;
     $('#cf-cmd').value = S.install.cloudflare;
+    var sv = $('#sv-state');
+    sv.textContent = S.srvus.installed ? 'OpenSSH terpasang.' : 'OpenSSH (perintah ssh) belum terpasang.';
+    sv.className = 'note ' + (S.srvus.installed ? 'ok' : 'bad');
+    $('#sv-install').hidden = S.srvus.installed;
+    $('#ng-install').hidden = S.ngrok.installed;
+    $$('[data-install]').forEach(function(b){ b.disabled = busy; b.textContent = busy ? 'Memasang...' : 'Pasang otomatis'; });
     $('#ng-missing').hidden = S.ngrok.installed;
     $('#ng-save').disabled = busy || !S.ngrok.installed;
 
     // langkah 3: server
     var title, lead, dotc = '', state, ready = providerReady(sel);
-    if (S.running && S.url){ title = 'Server Aktif'; lead = 'Terhubung lewat ' + (S.provider === 'ngrok' ? 'ngrok' : 'Cloudflare') + '. Ketuk tombol untuk mematikan.'; state = 'Siap dihubungkan'; dotc = 'ok'; }
+    if (S.running && S.url){ title = 'Server Aktif'; lead = 'Terhubung lewat ' + (NAMES[S.provider] || S.provider) + '. Ketuk tombol untuk mematikan.'; state = 'Siap dihubungkan'; dotc = 'ok'; }
     else if (S.running && S.starting){ title = 'Menyalakan...'; lead = 'Membuka tunnel, biasanya beberapa detik.'; state = 'Menyambungkan tunnel'; dotc = 'warn'; }
     else if (S.running && !S.provider){ title = 'Aktif, Lokal'; lead = 'Tanpa tunnel, Claude belum bisa menjangkau server ini.'; state = 'Hanya lokal'; dotc = 'warn'; }
     else if (S.running){ title = 'Tunnel Terputus'; lead = 'Lihat log server, atau matikan lalu nyalakan lagi.'; state = 'Tunnel belum tersambung'; dotc = 'bad'; }
@@ -603,6 +620,12 @@ h1{flex:none;margin:clamp(6px,1.4vh,14px) 0 clamp(4px,1vh,10px);font-size:clamp(
       if (what === 'url'){ if (S && S.url) copy(S.url, 'Alamat disalin'); else toast('Nyalakan server dulu'); }
       else if (what === 'hname'){ copy('x-api-key', 'Nama header disalin'); }
       else { ensureToken().then(function(t){ if (t) copy(t, 'Token disalin'); }); }
+    };
+  });
+  $$('[data-install]').forEach(function(b){
+    b.onclick = function(){
+      var tool = b.getAttribute('data-install');
+      act(function(){ return post('/api/install', {tool: tool}, 'Terpasang'); });
     };
   });
   $('#cf-copy').onclick = function(){ if (S) copy(S.install.cloudflare, 'Perintah disalin'); };

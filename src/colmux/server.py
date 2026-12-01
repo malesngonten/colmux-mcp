@@ -15,7 +15,7 @@ def load_plugins(mcp, tool):
         return loaded
     for f in sorted(config.PLUGIN_DIR.glob("*.py")):
         try:
-            spec = importlib.util.spec_from_file_location(f"termux_mcp_plugin_{f.stem}", f)
+            spec = importlib.util.spec_from_file_location(f"colmux_plugin_{f.stem}", f)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             if hasattr(mod, "register"):
@@ -28,7 +28,7 @@ def load_plugins(mcp, tool):
 
 def build_app(token: str | None = None):
     config.ensure_dirs()
-    mcp = FastMCP("termux-mcp", transport_security=TransportSecuritySettings(
+    mcp = FastMCP("colmux", transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=False))
     tool = make_tool_decorator(mcp)
 

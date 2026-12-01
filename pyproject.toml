@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "termux-mcp-bridge"
-version = "0.1.0"
-description = "Jembatan MCP antara aplikasi Claude dan terminal Termux/Linux di perangkat sendiri"
+name = "colmux"
+version = "0.2.0"
+description = "Colmux (colok Termux): jembatan MCP antara aplikasi Claude dan terminal Termux/Linux di perangkat sendiri"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -16,10 +16,11 @@ dependencies = [
 ]
 
 [project.scripts]
-termux-mcp = "termux_mcp.cli:main"
+colmux = "colmux.cli:main"
+termux-mcp = "colmux.cli:legacy"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-termux_mcp = ["ui.html"]
+colmux = ["ui.html"]

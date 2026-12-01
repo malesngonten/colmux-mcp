@@ -1,4 +1,4 @@
-"""Contoh plugin minimal. Salin ke ~/.config/termux-mcp/plugins/ lalu restart server."""
+"""Contoh plugin minimal. Salin ke ~/.config/colmux/plugins/ lalu restart server."""
 
 
 def register(mcp, tool):

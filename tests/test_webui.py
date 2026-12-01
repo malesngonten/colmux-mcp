@@ -17,9 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from termux_mcp import config, state
-from termux_mcp import tunnel as tn
-from termux_mcp import webui
+from colmux import config, state
+from colmux import tunnel as tn
+from colmux import webui
 
 
 def free_port() -> int:
@@ -53,8 +53,8 @@ class PanelBase(unittest.TestCase):
             mock.patch.object(tn, "TUNNEL_FILE", self.home / "tunnel.json"),
             # PATH hanya berisi folder stub, jadi ngrok/cloudflared asli tidak ikut terdeteksi
             mock.patch.dict(os.environ, {"PATH": f"{self.bin}:{os.environ.get('PATH', '')}".replace("/usr/local/bin", "/nonexistent"),
-                                         "TERMUX_MCP_HOME": str(self.home),
-                                         "TERMUX_MCP_WORKSPACE": str(Path(self._tmp.name) / "ws")}),
+                                         "COLMUX_HOME": str(self.home),
+                                         "COLMUX_WORKSPACE": str(Path(self._tmp.name) / "ws")}),
         ]
         for p in patches:
             p.start()
@@ -239,6 +239,40 @@ class HttpTests(PanelBase):
         r, body = self.post("/api/start", {"tunnel": "aneh"}, cookie)
         self.assertEqual(r.status, 400)
 
+    def test_start_srvus_requires_ssh(self):
+        cookie = self.login()
+        with mock.patch.object(tn, "find_ssh", return_value=None):
+            self.assertFalse(self.panel.status()["srvus"]["installed"])
+            r, body = self.post("/api/start", {"tunnel": "srvus"}, cookie)
+        self.assertEqual(r.status, 400)
+        self.assertIn("ssh", json.loads(body)["error"])
+
+    def test_install_unknown_tool_rejected(self):
+        cookie = self.login()
+        r, body = self.post("/api/install", {"tool": "aneh"}, cookie)
+        self.assertEqual(r.status, 400)
+
+    def test_install_ngrok_endpoint_installs_and_refreshes_status(self):
+        cookie = self.login()
+        self.assertFalse(self.panel.status()["ngrok"]["installed"])
+
+        def fake_install():
+            self.stub("ngrok", "echo ngrok version 3\n")
+
+        with mock.patch.object(tn, "install_ngrok", fake_install):
+            r, body = self.post("/api/install", {"tool": "ngrok"}, cookie)
+        self.assertEqual(r.status, 200, body)
+        self.assertTrue(json.loads(body)["ngrok"]["installed"])
+
+    def test_install_failure_is_reported_not_crashed(self):
+        cookie = self.login()
+        with mock.patch.object(tn, "install_ngrok", side_effect=[tn.InstallError("koneksi mati"), None]):
+            r, body = self.post("/api/install", {"tool": "ngrok"}, cookie)
+            self.assertEqual(r.status, 400)
+            self.assertIn("koneksi mati", json.loads(body)["error"])
+            r, _ = self.post("/api/install", {"tool": "ngrok"}, cookie)  # penanda "sedang memasang" tidak nyangkut
+            self.assertEqual(r.status, 200)
+
     def test_port_busy_blocks_start(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", self.panel.mcp_port))
@@ -278,11 +312,12 @@ class CloudflareParseTests(unittest.TestCase):
 
 
 class EndToEndTests(PanelBase):
-    """Menjalankan `termux-mcp serve` sungguhan sebagai proses anak, dengan cloudflared palsu."""
+    """Menjalankan `colmux serve` sungguhan sebagai proses anak, dengan cloudflared palsu."""
 
     def test_start_status_stop_with_cloudflare_stub(self):
+        pidfile = self.bin / "cf.pid"
         self.stub("cloudflared",
-                  'echo "INF |  https://stub-demo-1234.trycloudflare.com  |" >&2\nexec sleep 300\n')
+                  f'echo $$ > {pidfile}\necho "INF |  https://stub-demo-1234.trycloudflare.com  |" >&2\nexec sleep 300\n')
         panel = webui.Panel(mcp_port=free_port())
         self.addCleanup(panel.stop)
         self.assertTrue(panel.status()["cloudflare"]["installed"])
@@ -305,6 +340,24 @@ class EndToEndTests(PanelBase):
         self.assertTrue(wait_for(lambda: not panel.status()["running"]))
         self.assertTrue(wait_for(lambda: not webui.port_open(panel.mcp_port)))
         self.assertFalse(panel.status()["token_stale"])
+        child = int(pidfile.read_text())
+        self.assertTrue(wait_for(lambda: not state.pid_alive(child)), "proses tunnel tidak boleh jadi yatim setelah SIGTERM")
+        self.assertFalse(state.STATE_FILE.exists(), "state.json harus dibersihkan saat server berhenti")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen tidak ada")
+    def test_start_with_srvus_stub_gives_url_and_creates_key(self):
+        self.stub("ssh", 'echo "1: https://abcdefghijklmnopqrstuvwxy2.srv.us/, https://tester.gh.srv.us/" >&2\n'
+                         'exec sleep 300\n')
+        panel = webui.Panel(mcp_port=free_port())
+        self.addCleanup(panel.stop)
+        panel.start("srvus")
+        self.assertTrue(wait_for(lambda: panel.status()["url"]), panel.status()["log"])
+        st = panel.status()
+        self.assertEqual(st["provider"], "srvus")
+        self.assertEqual(st["url"], "https://abcdefghijklmnopqrstuvwxy2.srv.us/mcp")
+        self.assertTrue((self.home / "srvus_ed25519").exists(), "kunci khusus colmux harus dibuat otomatis")
+        panel.stop()
+        self.assertTrue(wait_for(lambda: not panel.status()["running"]))
 
     def test_start_local_only(self):
         panel = webui.Panel(mcp_port=free_port())
@@ -347,7 +400,7 @@ class TerminalUiTests(PanelBase):
 
     def test_open_in_browser_failure_returns_false(self):
         self.stub("termux-open-url", "exit 1\n")
-        with mock.patch("termux_mcp.webui.os.access", side_effect=lambda p, m: str(p).startswith(str(self.bin))):
+        with mock.patch("colmux.webui.os.access", side_effect=lambda p, m: str(p).startswith(str(self.bin))):
             self.assertFalse(webui.open_in_browser(self.LINK))
 
 

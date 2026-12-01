@@ -31,7 +31,7 @@ from . import __version__, config, state
 from . import tunnel as tn
 
 PAGE_FILE = Path(__file__).with_name("ui.html")
-COOKIE = "tmcp_session"
+COOKIE = "colmux_session"
 MAX_BODY = 4096
 AUTHTOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{10,200}$")
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$")
@@ -39,6 +39,12 @@ DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$")
 
 class PanelError(Exception):
     pass
+
+
+def ssh_install_hint() -> str:
+    if shutil.which("pkg"):
+        return "pkg install openssh"
+    return "apt-get install openssh-client"
 
 
 def port_open(port: int) -> bool:
@@ -71,6 +77,7 @@ class Panel:
         self.token_stale = False
         self.lock = threading.RLock()
         self._tools_cache = (0.0, {})
+        self._installing = False
         self._fails: list[float] = []
         self.notify = lambda msg: None  # diisi run() untuk mencetak aktivitas ke terminal
 
@@ -101,10 +108,12 @@ class Panel:
             return cached
         ngrok = bool(tn.find_ngrok())
         info = {
+            "srvus": {"installed": bool(tn.find_ssh()), "key": tn.SRVUS_KEY.exists()},
             "ngrok": {"installed": ngrok, "authtoken": ngrok and tn.ngrok_has_authtoken(),
                       "domain": tn.load_settings().get("domain")},
             "cloudflare": {"installed": bool(tn.find_cloudflared())},
-            "install": {"cloudflare": cloudflared_install_hint(), "ngrok": "https://ngrok.com/download"},
+            "install": {"cloudflare": cloudflared_install_hint(), "ngrok": "https://ngrok.com/download",
+                        "ssh": ssh_install_hint()},
         }
         self._tools_cache = (time.time(), info)
         return info
@@ -146,21 +155,21 @@ class Panel:
             if state.read():
                 raise PanelError("server sudah berjalan")
             if port_open(self.mcp_port):
-                raise PanelError(f"port {self.mcp_port} sedang dipakai proses lain (mungkin server termux-mcp yang "
+                raise PanelError(f"port {self.mcp_port} sedang dipakai proses lain (mungkin server colmux yang "
                                  "dijalankan dari terminal). Matikan dulu proses itu.")
             tools = self._tools()
+            if provider == "srvus" and not tools["srvus"]["installed"]:
+                raise PanelError("ssh belum terpasang. Ketuk Pasang otomatis dulu.")
             if provider == "ngrok":
                 if not tools["ngrok"]["installed"]:
-                    raise PanelError("ngrok belum terpasang")
+                    raise PanelError("ngrok belum terpasang. Ketuk Pasang otomatis dulu.")
                 if not tools["ngrok"]["authtoken"]:
                     raise PanelError("authtoken ngrok belum disimpan")
             if provider == "cloudflare" and not tools["cloudflare"]["installed"]:
-                raise PanelError("cloudflared belum terpasang")
+                raise PanelError("cloudflared belum terpasang. Ketuk Pasang otomatis dulu.")
 
             config.ensure_dirs()
-            cmd = [sys.executable, "-m", "termux_mcp.cli", "serve", "--port", str(self.mcp_port)]
-            if provider != "none":
-                cmd += ["--tunnel", provider]
+            cmd = [sys.executable, "-m", "colmux.cli", "serve", "--port", str(self.mcp_port), "--tunnel", provider]
             env = dict(os.environ, PYTHONUNBUFFERED="1")
             with open(self.log_path, "w") as log:
                 self.child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -198,6 +207,22 @@ class Panel:
             if self.child:
                 self.child.poll()
 
+    def install(self, tool: str):
+        """Pasang alat tunnel yang belum ada (ngrok, cloudflared, atau ssh) lewat pemasang otomatis."""
+        fns = {"ngrok": tn.install_ngrok, "cloudflare": tn.install_cloudflared, "ssh": tn.install_ssh}
+        if tool not in fns:
+            raise PanelError("alat tidak dikenal")
+        if self._installing:
+            raise PanelError("pemasangan lain masih berjalan")
+        self._installing = True
+        try:
+            fns[tool]()
+        except tn.InstallError as e:
+            raise PanelError(str(e))
+        finally:
+            self._installing = False
+            self._tools_cache = (0.0, {})
+
     def get_token(self) -> str:
         return config.load_token()
 
@@ -207,10 +232,10 @@ class Panel:
         """Kirim handshake MCP `initialize` ke url dan laporkan hasilnya (tanpa pernah menyertakan token di hasil)."""
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "termux-mcp-panel", "version": __version__}}}).encode()
+            "clientInfo": {"name": "colmux-panel", "version": __version__}}}).encode()
         req = urllib.request.Request(url, data=body, method="POST", headers={
             "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-            "x-api-key": token, "User-Agent": f"termux-mcp-panel/{__version__}", "ngrok-skip-browser-warning": "1"})
+            "x-api-key": token, "User-Agent": f"colmux-panel/{__version__}", "ngrok-skip-browser-warning": "1"})
         t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -286,7 +311,7 @@ def make_handler(panel: Panel, ui_port: int):
     allowed_hosts = {f"127.0.0.1:{ui_port}", f"localhost:{ui_port}"}
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "termux-mcp-panel"
+        server_version = "colmux-panel"
 
         def log_message(self, *args):
             pass
@@ -360,13 +385,13 @@ def make_handler(panel: Panel, ui_port: int):
                     if not sid:
                         panel.notify("!Percobaan masuk dengan kode salah")
                         code = 429 if panel.locked_out() else 403
-                        return self._send(code, "Kode salah atau kedaluwarsa. Jalankan ulang: termux-mcp ui".encode(),
+                        return self._send(code, "Kode salah atau kedaluwarsa. Jalankan ulang: colmux start".encode(),
                                           "text/plain; charset=utf-8")
                     panel.notify("Browser tersambung")
                     # Tanpa redirect: alamat ?k=... tetap terlihat di address bar
                     cookie_hdr = {"Set-Cookie": f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/"}
                 elif not panel.valid_session(self._session()):
-                    return self._send(403, "Buka panel lewat link yang dicetak di terminal (termux-mcp ui).".encode(),
+                    return self._send(403, "Buka panel lewat link yang dicetak di terminal (colmux start).".encode(),
                                       "text/plain; charset=utf-8")
                 nonce = secrets.token_urlsafe(12)
                 html = PAGE_FILE.read_text().replace("__NONCE__", nonce)
@@ -397,7 +422,8 @@ def make_handler(panel: Panel, ui_port: int):
                 panel.notify("Uji koneksi berhasil" if res["ok"] else "!Uji koneksi gagal: " + res["message"])
                 return self._json(200, res)
             done = {"/api/start": "Server dinyalakan", "/api/stop": "Server dimatikan",
-                    "/api/token/new": "Token baru dibuat", "/api/ngrok": "Pengaturan ngrok disimpan"}
+                    "/api/token/new": "Token baru dibuat", "/api/ngrok": "Pengaturan ngrok disimpan",
+                    "/api/install": "Alat terpasang"}
             try:
                 if self.path == "/api/start":
                     panel.start(str(body.get("tunnel", "")))
@@ -407,6 +433,8 @@ def make_handler(panel: Panel, ui_port: int):
                     panel.new_token()
                 elif self.path == "/api/ngrok":
                     panel.save_ngrok(body.get("authtoken"), body.get("domain"))
+                elif self.path == "/api/install":
+                    panel.install(str(body.get("tool", "")))
                 else:
                     return self._json(404, {"error": "tidak ditemukan"})
             except PanelError as e:
@@ -480,7 +508,7 @@ def render_banner(st: Style, link: str, port: int, opened: bool, copied: bool, w
     wrap = lambda text: "\n".join(textwrap.wrap(text, max(20, width - 4), initial_indent=ind, subsequent_indent=ind))
     dimwrap = lambda text: "\n".join(st.dim(l) for l in wrap(text).split("\n"))
     out = ["",
-           f"{ind}{st.bold('termux-mcp')} {st.dim('v' + __version__)}",
+           f"{ind}{st.bold('colmux')} {st.dim('v' + __version__)}",
            f"{ind}{st.dim('Panel setup')}",
            "",
            f"{ind}{st.green('●')} Panel siap {st.dim('· 127.0.0.1:' + str(port))}",
@@ -514,7 +542,7 @@ def run(port: int = 8787, mcp_port: int = 8000, open_browser: bool = True):
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(panel, port))
     except OSError as e:
-        print(f"Port {port} tidak bisa dipakai ({e}). Coba: termux-mcp ui --port 8788", file=sys.stderr)
+        print(f"Port {port} tidak bisa dipakai ({e}). Coba: colmux start --port 8788", file=sys.stderr)
         sys.exit(1)
     httpd.daemon_threads = True
 

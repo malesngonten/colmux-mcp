@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require(process.env.JSDOM_PATH || 'jsdom');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'termux_mcp', 'ui.html'), 'utf8').replace(/__NONCE__/g, 'n0nce');
+const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'colmux', 'ui.html'), 'utf8').replace(/__NONCE__/g, 'n0nce');
 
 const errors = [];
 const vc = new VirtualConsole();
@@ -13,9 +13,10 @@ vc.on('error', (e) => errors.push('console.error: ' + e));
 
 let status = {
   running: false, starting: false, provider: null, url: null, port: 8000, port_busy: false, token_stale: false, log: '',
+  srvus: { installed: true, key: false },
   ngrok: { installed: true, authtoken: true, domain: 'demo.ngrok-free.dev' },
   cloudflare: { installed: true },
-  install: { cloudflare: 'pkg install cloudflared', ngrok: 'https://ngrok.com/download' },
+  install: { cloudflare: 'pkg install cloudflared', ngrok: 'https://ngrok.com/download', ssh: 'apt-get install openssh-client' },
 };
 let ngrokSaved = { authtoken: 'ngtok_saved_123', domain: 'demo.ngrok-free.dev' };
 const calls = [];
@@ -34,6 +35,12 @@ function fakeFetch(url, opt) {
   else if (url === '/api/ngrok' && method === 'GET') data = ngrokSaved;
   else if (url === '/api/ngrok') { const b = JSON.parse(opt.body); ngrokSaved = { authtoken: b.authtoken || ngrokSaved.authtoken, domain: b.domain || ngrokSaved.domain }; data = status; }
   else if (url === '/api/start') { status = Object.assign({}, status, { running: true, provider: JSON.parse(opt.body).tunnel, url: 'https://demo.example.dev/mcp' }); data = status; }
+  else if (url === '/api/install') {
+    const t = JSON.parse(opt.body).tool;
+    status = Object.assign({}, status, t === 'ssh' ? { srvus: { installed: true, key: false } }
+      : t === 'ngrok' ? { ngrok: { installed: true, authtoken: false, domain: null } } : { cloudflare: { installed: true } });
+    data = status;
+  }
   else if (url === '/api/stop') { status = Object.assign({}, status, { running: false, provider: null, url: null }); data = status; }
   else if (url === '/api/token/new') { status = Object.assign({}, status, { token_stale: status.running }); data = status; }
   else if (url === '/api/test') data = testResult;
@@ -68,7 +75,18 @@ function check(name, cond, extra) { if (!cond) { failed++; console.log('GAGAL: '
   check('judul Pilih Jalur', screens()[1].querySelector('h1').textContent === 'Pilih Jalur');
   check('brand disamarkan di layar tengah', $('#brand').classList.contains('dim'));
   check('Lanjut muncul', !$('#next').classList.contains('invisible'));
-  check('ngrok tersimpan terpilih otomatis', $('#seg button.on').getAttribute('data-p') === 'ngrok');
+  check('tiga pilihan jalur, srv.us pertama', d.querySelectorAll('#seg button').length === 3 && d.querySelector('#seg button').getAttribute('data-p') === 'srvus');
+  check('srv.us terpilih otomatis sebagai default', $('#seg button.on').getAttribute('data-p') === 'srvus');
+  check('hanya panel srv.us yang tampil', !$('#pn-srvus').hidden && $('#pn-ngrok').hidden && $('#pn-cloudflare').hidden);
+  check('tombol pasang ssh tersembunyi saat ssh ada', $('#sv-install').hidden);
+  status = Object.assign({}, status, { srvus: { installed: false, key: false } });
+  await sleep(2800);
+  check('ssh belum ada -> tombol Pasang otomatis tampil', !$('#sv-install').hidden);
+  $('#sv-install .cta').click(); await sleep(150);
+  check('klik memanggil /api/install untuk ssh', calls.some((c) => c.startsWith('POST /api/install') && c.includes('"ssh"')), calls.join(' | '));
+  check('setelah terpasang tombol hilang', $('#sv-install').hidden);
+  $('#seg button[data-p="ngrok"]').click(); await sleep(40);
+  check('ngrok bisa dipilih', $('#seg button.on').getAttribute('data-p') === 'ngrok' && !$('#pn-ngrok').hidden);
   check('authtoken tersimpan terisi di input', $('#ng-token').value === 'ngtok_saved_123', $('#ng-token').value);
   check('domain tersimpan terisi di input', $('#ng-domain').value === 'demo.ngrok-free.dev', $('#ng-domain').value);
   check('input authtoken tersembunyi (password)', $('#ng-token').type === 'password');
