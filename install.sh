@@ -7,7 +7,7 @@
 # ngrok dan cloudflared tidak dipasang di sini; keduanya dipasang otomatis saat dibutuhkan.
 set -euo pipefail
 
-REPO_URL="${COLMUX_REPO:-https://github.com/malesngonten/termux-mcp-bridge.git}"
+REPO_URL="${COLMUX_REPO:-https://github.com/malesngonten/colmux-mcp.git}"
 REF="${COLMUX_REF:-main}"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/colmux"
 LOCAL_BIN="$HOME/.local/bin"
